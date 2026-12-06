@@ -17,7 +17,7 @@ In Admin > Upcoming Sessions, choose the "Session language" for each announcemen
 
 SEO SETUP (one-time, after you know the website address)
 --------------------------------------------------------
-1. Open index.html, robots.txt and sitemap.xml and replace  https://YOUR-WEBSITE-ADDRESS
+1. Open index.html, robots.txt and sitemap.xml and replace  https://www.csknowledgeacademyinsurancetraining.in
    with your real address, for example  https://www.csknowledgeacademy.com
    (Use Find & Replace in VS Code: Ctrl+Shift+H, "Replace All" in the three files).
 2. Upload everything (index.html, data.js, assets/, apps/, robots.txt, sitemap.xml).
