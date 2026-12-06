@@ -218,6 +218,7 @@ textarea.txt{min-height:120px;resize:vertical}
 .rec .mid small{color:var(--muted)}
 .rec .acts{display:flex;gap:8px;flex-wrap:wrap}
 .pcard{display:flex;align-items:center;gap:16px;padding:16px 18px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);margin-bottom:12px}
+.pcard .no{flex:none;min-width:46px;height:46px;padding:0 10px;border-radius:12px;display:grid;place-items:center;background:var(--navy);color:var(--gold-2);font-weight:800;font-size:18px}
 .pcard .mid{flex:1;min-width:0}.pcard .mid b{display:block;font-size:16px}.pcard .mid small{color:var(--muted)}
 .pcard .ic{width:46px;height:46px;border-radius:12px;display:grid;place-items:center;background:var(--warn-bg);color:var(--warn);flex:none}
 .apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
@@ -978,6 +979,7 @@ function recRow(r,kinds){
 /* ---- newest first: the latest date is always on top; on the same date the item added last comes first ---- */
 function newestFirst(rows){return rows.map((r,i)=>[r,i]).sort((a,b)=>(b[0].date||"").localeCompare(a[0].date||"")||b[1]-a[1]).map(x=>x[0])}
 function groupNewest(rows){const g=[];newestFirst(rows).forEach(r=>{const k=r.group||"";let x=g.find(y=>y.k===k);if(!x){x={k,items:[]};g.push(x)}x.items.push(r)});return g.flatMap(x=>x.items)}
+const pptNos=()=>{const m={};DATA.presentations.map((p,i)=>[p,i]).sort((a,b)=>(a[0].date||"").localeCompare(b[0].date||"")||a[1]-b[1]).forEach((x,i)=>m[x[0].id]=i+1);return m};
 const quizNum=a=>{const n=parseFloat(a.no);return isNaN(n)?Infinity:n};
 const quizSorted=()=>DATA.quizzes.map((a,i)=>[a,i]).sort((x,y)=>(quizNum(y[0])-quizNum(x[0]))||(y[1]-x[1])).map(x=>x[0]);
 const appsSorted=()=>[...DATA.apps].reverse();
@@ -1040,8 +1042,9 @@ VIEWS.presentations=el=>{
   const draw=()=>{
     const q=norm($("#q",el).value.trim()),dir=$("#sort",el).value;
     const rows=DATA.presentations.filter(p=>!q||norm(`${p.title} ${p.desc||""} ${fmtDate(p.date)}`).includes(q)).map(p=>p);
+    const NO=pptNos();
     const ordered=dir==="new"?newestFirst(rows):newestFirst(rows).reverse();
-    $("#out",el).innerHTML=ordered.length?ordered.map(p=>{const L=pptLinks(p);return `<div class="pcard"><div class="ic">${icon("slides")}</div><div class="mid"><b>${esc(p.title)}</b><small>Released ${fmtDate(p.date)}${p.desc?" · "+esc(p.desc):""}</small></div>
+    $("#out",el).innerHTML=ordered.length?ordered.map(p=>{const L=pptLinks(p);return `<div class="pcard"><div class="no" title="Presentation ${NO[p.id]}">${NO[p.id]}</div><div class="mid"><b>${esc(p.title)}</b><small>Released ${fmtDate(p.date)}${p.desc?" · "+esc(p.desc):""}</small></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" data-ppt="${esc(p.id)}">View</button>${safeUrl(L.dl)?`<a class="btn btn-primary btn-sm" href="${esc(L.dl)}" target="_blank" rel="noopener noreferrer">${icon("download","style='width:16px;height:16px'")} Download PDF</a>`:""}</div></div>`}).join("")
       :`<div class="empty"><h3 class="serif">${q?"Nothing found":"No presentations yet"}</h3><p>${q?"Try a different word.":"Presentations will be posted here."}</p></div>`;
   };
@@ -1197,8 +1200,8 @@ const pptFields=[{k:"title",label:"Title",req:1},{k:"desc",label:"Short descript
   {k:"link",label:"Presentation link",type:"url",req:1,hint:"Paste the Google Slides or Google Drive link. Sharing must be “Anyone with the link”. A direct .pptx link also works."},
   {k:"download",label:"Download link (optional)",type:"url",hint:"Leave empty – the download link is created automatically."}];
 function adminPpts(body){
-  const rows=newestFirst(DATA.presentations);
-  body.innerHTML=`<div style="margin-bottom:14px"><button class="btn btn-gold" data-a="add">+ Add presentation</button></div>${rows.map(p=>listRow(esc(p.title),`Released ${fmtDate(p.date)}`,aBtn("edit",p.id,"Edit")+aBtn("del",p.id,"Delete","btn-danger"))).join("")||'<div class="empty">No presentations yet.</div>'}`;
+  const rows=newestFirst(DATA.presentations),NO=pptNos();
+  body.innerHTML=`<div style="margin-bottom:14px"><button class="btn btn-gold" data-a="add">+ Add presentation</button></div>${rows.map(p=>listRow(`${NO[p.id]}. ${esc(p.title)}`,`Released ${fmtDate(p.date)}`,aBtn("edit",p.id,"Edit")+aBtn("del",p.id,"Delete","btn-danger"))).join("")||'<div class="empty">No presentations yet.</div>'}`;
   bind(body,{
     add:()=>showForm({title:"Add presentation",fields:pptFields,values:{date:new Date().toISOString().slice(0,10)},onSubmit:async v=>{DATA.presentations.push({id:uid("p"),...v});await commit()}}),
     edit:id=>{const p=DATA.presentations.find(x=>x.id===id);showForm({title:"Edit presentation",fields:pptFields,values:p,onSubmit:async v=>{Object.assign(p,v);await commit()}})},
