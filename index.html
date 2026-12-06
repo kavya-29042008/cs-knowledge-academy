@@ -690,7 +690,7 @@ const ROUTES={
   ongoing:{t:"Ongoing Sessions",s:"The session that is running now – password required",icon:"ongoing"},
   videos:{t:"Video Recordings",s:"Recordings of completed sessions – password required",icon:"video"},
   audios:{t:"Audio Recordings",s:"Audio of completed sessions – password required",icon:"audio"},
-  presentations:{t:"Presentations",s:"View presentations and download them as PDF – password required",icon:"slides"},
+  presentations:{t:"Presentations",s:"View presentations and download them as PDF",icon:"slides"},
   quiz:{t:"Quiz",s:"Practice quizzes on life insurance, riders and underwriting – password required",icon:"quiz"},
   apps:{t:"Web Applications",s:"Useful tools and calculators – password required",icon:"apps"},
   founder:{t:"Our Founder",s:"The person behind CS Knowledge Academy",icon:"founder"},
@@ -925,7 +925,7 @@ VIEWS.home=el=>{
   ${ups.length?`<div class="section-h"><h3>Announcements</h3><a class="link" href="#/upcoming">All upcoming sessions →</a></div><div class="announce" style="margin-bottom:26px">${ups.map(u=>upcomingCard(u,true)).join("")}</div>`:""}
   <div class="section-h"><h3>Explore</h3></div>
   <div class="tiles">
-    ${[["ongoing","Ongoing Sessions","Running now · password needed"],["videos","Video Recordings","Watch completed sessions · password"],["audios","Audio Recordings","Listen on the go · password"],["presentations","Presentations","View and download PPTs · password"],["quiz","Quiz","Practice tests on concepts and underwriting · password"],["apps","Web Applications","Handy tools and calculators · password"],["upcoming","Upcoming Sessions","Posters and dates"]]
+    ${[["ongoing","Ongoing Sessions","Running now · password needed"],["videos","Video Recordings","Watch completed sessions · password"],["audios","Audio Recordings","Listen on the go · password"],["presentations","Presentations","View and download PPTs · open to all"],["quiz","Quiz","Practice tests on concepts and underwriting · password"],["apps","Web Applications","Handy tools and calculators · password"],["upcoming","Upcoming Sessions","Posters and dates"],["feedback","Feedback","Share your thoughts · read what others say"]]
       .map(([r,t,s])=>`<a class="tile" href="#/${r}"><div class="ic">${icon(ROUTES[r].icon)}</div><div><b>${t}</b><span>${s}</span></div></a>`).join("")}
   </div>
   <div class="section-h"><h3>Contact us</h3></div>
