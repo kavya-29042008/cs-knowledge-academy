@@ -570,11 +570,22 @@ async function decryptJSON(enc,pw){
 const hasCrypto=()=>!!(window.crypto&&crypto.subtle);
 
 /* ----------------------------- data ----------------------------- */
-let DATA=clone(CSK_DATA), DIRTY=false;
-const _draft=store.get("csk_draft",null);
-if(_draft&&_draft.data&&_draft.savedAt>(CSK_DATA.updated||0)){DATA=_draft.data;DIRTY=true}
-["sessions","presentations","apps","quizzes","upcoming","ongoing"].forEach(k=>{if(!Array.isArray(DATA[k]))DATA[k]=[]});
-DATA.settings=Object.assign({whatsapp:"",email:"",youtube:"",phones:[],adminHash:""},DATA.settings||{});
+let DATA, DIRTY=false, BASE_UPDATED=0;
+function initData(base){
+  DATA=clone(base);DIRTY=false;BASE_UPDATED=base.updated||0;
+  const d=store.get("csk_draft",null);
+  if(d&&d.data&&d.savedAt>BASE_UPDATED){DATA=d.data;DIRTY=true}
+  ["sessions","presentations","apps","quizzes","upcoming","ongoing"].forEach(k=>{if(!Array.isArray(DATA[k]))DATA[k]=[]});
+  DATA.settings=Object.assign({whatsapp:"",email:"",youtube:"",phones:[],adminHash:""},DATA.settings||{});
+}
+initData(CSK_DATA);
+/* content published from the Admin page lives on the server; it replaces data.js when it is newer */
+async function loadRemote(){
+  try{const c=new AbortController(),t=setTimeout(()=>c.abort(),4500);
+    const r=await fetch("/api/data",{cache:"no-store",signal:c.signal});clearTimeout(t);
+    if(!r.ok)return null;const j=await r.json();return j&&j.data&&Array.isArray(j.data.sessions)?j.data:null}
+  catch(e){return null}
+}
 const UNLOCK={};                      // ongoing session id -> {rec:[...], pw}
 let ADMIN=sess.get("csk_admin")==="1";
 const S_=()=>DATA.settings;
@@ -609,11 +620,33 @@ async function serialize(){
   }
   out.updated=Date.now();return out;
 }
+let PUB={timer:null,busy:Promise.resolve(),state:"",pw:""};
 async function commit(){
+  const pw=sess.get("csk_apw")||"";
   const out=await serialize();
-  const ok=store.set("csk_draft",{savedAt:Date.now(),data:out});
-  if(!ok)toast("Could not save in this browser – download data.js now");
-  DIRTY=true;renderAdminBar();rerender();
+  store.set("csk_draft",{savedAt:Date.now(),data:out});
+  DIRTY=true;PUB.state="saving";PUB.pw=pw;renderAdminBar();rerender();
+  clearTimeout(PUB.timer);PUB.timer=setTimeout(()=>{PUB.busy=PUB.busy.then(()=>publishNow())},900);
+}
+async function publishNow(){
+  let pw=PUB.pw||sess.get("csk_apw")||"";
+  if(!pw){PUB.state="needpw";renderAdminBar();return}
+  PUB.state="publishing";renderAdminBar();
+  try{
+    const out=await serialize();
+    const r=await fetch("/api/data",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pw,data:out})});
+    let j={};try{j=await r.json()}catch(e){}
+    if(!r.ok)throw new Error(j.error||(r.status===404?"The publishing service is not set up on this website yet.":"Could not reach the website."));
+    store.del("csk_draft");DIRTY=false;BASE_UPDATED=out.updated;PUB.state="done";renderAdminBar();
+    if(current==="admin")rerender();toast("Published – visitors can see it now");
+  }catch(e){
+    if(/password/i.test(e.message))sess.del("csk_apw");
+    PUB.state="failed";PUB.err=e.message;renderAdminBar();toast(e.message);
+  }
+}
+function askPublish(){
+  showForm({title:"Confirm admin password",fields:[{k:"pw",label:"Admin password",type:"password",req:1}],submit:"Publish",onSubmit:async v=>{
+    if(sha256(v.pw)!==S_().adminHash)return "Incorrect admin password.";sess.set("csk_apw",v.pw);PUB.pw=v.pw;publishNow()}});
 }
 async function downloadData(){
   const out=await serialize();
@@ -730,10 +763,16 @@ function renderChrome(){
   $("#credit").innerHTML=`<div class="track"><span>✨ Website by T Anitha · LIC agent website builder · 📞 <a href="tel:+918489411033">8489411033</a> · Price quoted ₹3525 ✨</span><span>✨ Website by T Anitha · LIC agent website builder · 📞 <a href="tel:+918489411033">8489411033</a> · Price quoted ₹3525 ✨</span><span>✨ Website by T Anitha · LIC agent website builder · 📞 <a href="tel:+918489411033">8489411033</a> · Price quoted ₹3525 ✨</span><span>✨ Website by T Anitha · LIC agent website builder · 📞 <a href="tel:+918489411033">8489411033</a> · Price quoted ₹3525 ✨</span></div>`;
   $("#footer").innerHTML=`<span>© ${new Date().getFullYear()} ${ACADEMY}</span>${S_().email?`<a href="mailto:${esc(S_().email)}">${esc(S_().email)}</a>`:""}${phoneLinks()}${waDigits()?`<a href="${wa}" target="_blank" rel="noopener noreferrer">WhatsApp</a>`:""}${yt?`<a href="${esc(yt)}" target="_blank" rel="noopener noreferrer">YouTube</a>`:""}<p class="disc"><b>Disclaimer:</b> The presentations have been made for education purposes only so that the LIC field force can be able to explain the Products to their prospects with more comfort and confidence. LIC's official circulars are final, in better understanding or interpretation of the features of products and concepts.</p>`;
 }
+function pubStatus(){
+  if(PUB.state==="saving"||PUB.state==="publishing")return "⏳ Publishing your changes to the website…";
+  if(PUB.state==="failed")return "⚠️ Not published yet: "+esc(PUB.err||"please try again")+".";
+  if(PUB.state==="needpw"||DIRTY)return "⚠️ Changes are saved on this device only – press Publish now.";
+  return PUB.state==="done"?"✅ Published – everything you changed is live on the website.":"Admin mode – every change you make is published to the website automatically.";
+}
 function renderAdminBar(){
   const b=$("#adminbar");b.hidden=!ADMIN;if(!ADMIN)return;
-  b.innerHTML=`<b>Admin mode</b><span>${DIRTY?"You have changes that visitors cannot see yet.":"No unpublished changes."}</span><a href="#/admin">Open admin panel</a>${DIRTY?`<button type="button" id="abDl">Download data.js</button>`:""}<button type="button" id="abOut">Log out of admin</button>`;
-  const d=$("#abDl");if(d)d.onclick=downloadData;
+  b.innerHTML=`<b>Admin mode</b><span>${pubStatus()}</span><a href="#/admin">Open admin panel</a>${DIRTY&&(PUB.state==="failed"||PUB.state==="needpw")?`<button type="button" id="abPub">Publish now</button>`:""}<button type="button" id="abOut">Log out of admin</button>`;
+  const d=$("#abPub");if(d)d.onclick=()=>sess.get("csk_apw")?(PUB.pw=sess.get("csk_apw"),publishNow()):askPublish();
   $("#abOut").onclick=()=>{ADMIN=false;sess.del("csk_admin");renderAdminBar();if(current==="admin")location.hash="#/home";else rerender();toast("Logged out of admin")};
 }
 
@@ -1078,10 +1117,10 @@ VIEWS.feedback=el=>{
 const AS={tab:"sessions",sess:null};
 const T_={sessions:"Sessions & Recordings",presentations:"Presentations",quiz:"Quiz",apps:"Web Applications",upcoming:"Upcoming Sessions",feedback:"Feedback",settings:"Settings"};
 VIEWS.admin=el=>{
-  el.innerHTML=`${DIRTY?`<div class="banner"><div class="grow"><b>You have unpublished changes.</b><br>Visitors will see them only after you download <b>data.js</b> and upload it to your website (replace the old data.js).</div><button class="btn btn-gold" id="dl">${icon("download")} Download data.js</button><button class="btn btn-danger btn-sm" id="disc">Discard my changes</button></div>`:`<div class="help"><b>How it works:</b> add or edit items below. When you are done, press <b>Download data.js</b> and upload that file to your website, replacing the old data.js. Until then only you can see your changes.</div><div style="margin-bottom:16px"><button class="btn btn-ghost" id="dl">${icon("download")} Download data.js</button></div>`}
+  el.innerHTML=`<div class="help"><b>How it works:</b> add, edit or delete anything below – it is <b>published to the website automatically</b> a moment later. You do not need to upload any file. ${DIRTY?`<br><b style="color:#B3261E">Some changes are not published yet.</b> <button class="btn btn-gold btn-sm" id="pubnow">Publish now</button> <button class="btn btn-danger btn-sm" id="disc">Discard my changes</button>`:""}<br><span style="color:var(--muted);font-size:13px">Backup copy: <a href="#" id="dl">download data.js</a> (optional).</span></div>
     <div id="qa"></div>
     <div class="tabs">${Object.keys(T_).map(k=>`<button class="tab ${AS.tab===k?"on":""}" data-tab="${k}">${T_[k]}</button>`).join("")}</div><div id="aBody"></div>`;
-  $("#dl",el).onclick=downloadData;quickAdd($("#qa",el));
+  $("#dl",el).onclick=e=>{e.preventDefault();downloadData()};const pn=$("#pubnow",el);if(pn)pn.onclick=()=>sess.get("csk_apw")?(PUB.pw=sess.get("csk_apw"),publishNow()):askPublish();quickAdd($("#qa",el));
   const d=$("#disc",el);if(d)d.onclick=()=>{if(confirm("Discard all unpublished changes and go back to the published content?")){store.del("csk_draft");location.reload()}};
   $$("[data-tab]",el).forEach(b=>b.onclick=()=>{AS.tab=b.dataset.tab;AS.sess=null;rerender()});
   const body=$("#aBody",el);({sessions:adminSessions,presentations:adminPpts,quiz:adminQuiz,apps:adminApps,upcoming:adminUpcoming,feedback:adminFeedback,settings:adminSettings})[AS.tab](body);
@@ -1218,7 +1257,7 @@ function adminSettings(body){
   $("#sf",body).onsubmit=async e=>{e.preventDefault();const pw=$("#s_pw",body).value;
     if(pw&&pw.length<8){$("#se",body).innerHTML='<div class="err">Admin password must be at least 8 characters.</div>';return}
     s.whatsapp=$("#s_wa",body).value.replace(/\D/g,"");s.email=$("#s_em",body).value.trim();s.phones=$("#s_ph",body).value.split(",").map(x=>x.trim()).filter(Boolean);s.youtube=$("#s_yt",body).value.trim();
-    if(pw)s.adminHash=sha256(pw);await commit();renderChrome();toast("Settings saved")};
+    if(pw)s.adminHash=sha256(pw);await commit();if(pw)sess.set("csk_apw",pw);renderChrome();toast("Settings saved")};
 }
 /* --- sessions & recordings --- */
 const sessFields=(withPw)=>[{k:"title",label:"Session topic",req:1,ph:"e.g. Underwriting & Products"},{k:"from",label:"From date",type:"date",req:1},{k:"to",label:"To date",type:"date",req:1},
@@ -1374,7 +1413,7 @@ LOCKED.forEach(r=>{
 })();
 
 /* ----------------------------- boot ----------------------------- */
-renderChrome();renderAdminBar();route();
+loadRemote().then(r=>{if(r&&(r.updated||0)>=(CSK_DATA.updated||0))initData(r)}).finally(()=>{renderChrome();renderAdminBar();route()});
 </script>
 </body>
 </html>
