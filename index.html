@@ -42,6 +42,7 @@
 ]}
 </script>
 <noscript><style>#view:empty{display:none}</style></noscript>
+<style>#seo-static{display:none}</style>
 <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon-64.png">
 <link rel="icon" type="image/png" sizes="192x192" href="assets/favicon-192.png">
 <link rel="shortcut icon" href="assets/favicon.ico">
@@ -635,6 +636,7 @@ const callTag=n=>isCallOnly(n)?`<span class="calltag">For calls only</span>`:"";
 const waLink=t=>`https://wa.me/${waDigits()}${t?`?text=${encodeURIComponent(t)}`:""}`;
 const completedSessions=()=>DATA.sessions.filter(s=>s.status!=="ongoing").sort((a,b)=>(b.to||"").localeCompare(a.to||""));
 const ongoingSessions=()=>DATA.sessions.filter(s=>s.status==="ongoing");
+const allSessionsSorted=()=>DATA.sessions.slice().sort((a,b)=>(b.to||"").localeCompare(a.to||""));
 const recsOf=s=>s.status==="ongoing"?(UNLOCK[s.id]?UNLOCK[s.id].rec:null):(s.recordings||[]);
 function findRec(id){
   for(const s of DATA.sessions){const r=(recsOf(s)||[]).find(x=>x.id===id);if(r)return r}
@@ -774,7 +776,7 @@ const GATE_HASH="45068bf490203fc549b75d4001ea309d6f3569dd7bb9f52316bda387e0b0de0
 /* ---- extra password for everything dated in November (second lock on top of the academy password) ---- */
 const NOV_HASH="913faa9209172aebe9f47b2999c30064129627b1c5e1ff555559dd7cfc04270b";
 const isNov=x=>/^\d{4}-11/.test((x&&x.date)||"");
-const novOpen=()=>ADMIN||sess.get("csk_nov")==="1";
+const novOpen=()=>true; /* November lock switched off: November content is open to everyone */
 const novLocked=x=>isNov(x)&&!novOpen();
 const novBtn=()=>`<button class="btn btn-gold btn-sm" data-nov="1">${icon("lock","style='width:16px;height:16px'")} Unlock November</button>`;
 function askNov(){showForm({title:"November content is locked",kind:"Members only",submit:"Unlock",intro:"Enter the November password to open the November recordings, audios and presentations.",fields:[{k:"pw",label:"November password",type:"password",req:1}],onSubmit:async v=>{if(sha256(v.pw)!==NOV_HASH)return "Incorrect password.";sess.set("csk_nov","1");toast("November unlocked");rerender()}})}
@@ -1080,24 +1082,36 @@ function mediaView(kind){
     el.innerHTML=`${kind==="video"?cheerBanner():""}<div class="langtabs" role="tablist" aria-label="Language"></div><div class="toolbar"><input class="txt" id="q" type="search" placeholder="Search by topic or date…" aria-label="Search"></div><div id="out"></div>`;
     const draw=()=>{
       const q=norm($("#q",el).value.trim());let html="";
-      const cnt={tamil:0,english:0};completedSessions().forEach(s=>(s.recordings||[]).forEach(r=>{if(r[kind])cnt[langOf(r)]++}));
+      const cnt={tamil:0,english:0};allSessionsSorted().forEach(s=>(recsOf(s)||[]).forEach(r=>{if(r[kind])cnt[langOf(r)]++}));
       $(".langtabs",el).innerHTML=LANGS.map(([k,nat,en])=>`<button type="button" role="tab" aria-selected="${CUR_LANG===k}" class="ltab${CUR_LANG===k?" on":""}" data-lang="${k}"><b>${nat}</b>${nat!==en?`<small>${en}</small>`:""}<span class="n">${cnt[k]}</span></button>`).join("");
-      completedSessions().forEach(s=>{
-        const rows=(s.recordings||[]).filter(r=>r[kind]&&langOf(r)===CUR_LANG&&recMatch(q,r,s));if(!rows.length)return;
+      allSessionsSorted().forEach(s=>{
+        if(s.status==="ongoing"&&s.enc&&!UNLOCK[s.id]){
+          if(q&&!norm(s.title||"").includes(q))return;
+          html+=`<section class="lockcard" data-sid="${esc(s.id)}"><div class="head"><span class="tag">${icon("lock","style='width:14px;height:14px'")} Locked</span><h3>${esc(s.title)}</h3><small style="color:var(--muted)">${fmtRange(s.from,s.to)}</small></div><p style="color:var(--muted);margin-bottom:14px"><b>This session is locked.</b> Please enter the password to open its recordings.</p><div class="err" id="err_${esc(s.id)}" hidden></div><form data-unlock="${esc(s.id)}"><input class="txt" type="password" placeholder="Enter the session password" aria-label="Session password" required><button class="btn btn-gold" type="submit">${icon("lock")} Unlock</button></form><p style="color:var(--muted);font-size:13px;margin-top:10px">The password is shared with registered participants.</p></section>`;
+          return}
+        const rows=(recsOf(s)||[]).filter(r=>r[kind]&&langOf(r)===CUR_LANG&&recMatch(q,r,s));if(!rows.length)return;
         html+=`<details class="sess" open><summary><span class="chev">${icon("chev")}</span><div><h3>${esc(s.title)}</h3><small>${fmtRange(s.from,s.to)}</small></div><span class="count">${rows.length}</span></summary>${s.note&&!q?`<div class="note">${esc(s.note)}</div>`:""}<div class="list">${recList(rows,[kind])}</div></details>`;
       });
       $("#out",el).innerHTML=html||`<div class="empty"><h3 class="serif">${q?"Nothing found":"No "+(CUR_LANG==="english"?"English":"Tamil")+" recordings yet"}</h3><p>${q?"Try a different word.":"New classes will appear here as soon as they are published."}</p></div>`;
     };
-    $("#q",el).oninput=draw;el.addEventListener("click",e=>{const t=e.target.closest("[data-lang]");if(t){CUR_LANG=t.dataset.lang;draw()}});draw();
+    $("#q",el).oninput=draw;el.addEventListener("click",e=>{const t=e.target.closest("[data-lang]");if(t){CUR_LANG=t.dataset.lang;draw()}});el.addEventListener("submit",async e=>{
+      const f=e.target.closest("[data-unlock]");if(!f)return;e.preventDefault();
+      const s=DATA.sessions.find(x=>x.id===f.dataset.unlock),er=$("#err_"+s.id,el);
+      if(!hasCrypto()){er.hidden=false;er.textContent="This page must be opened over https (or localhost) for the password lock to work.";return}
+      const btn=$("button",f);btn.disabled=true;
+      const pw=$("input",f).value,rec=await decryptJSON(s.enc,pw);btn.disabled=false;
+      if(!rec){er.hidden=false;er.textContent="Incorrect password. Please try again.";$("input",f).value="";$("input",f).focus();return}
+      UNLOCK[s.id]={rec,pw};rerender();toast("Session unlocked");
+    });draw();
   };
 }
 VIEWS.videos=mediaView("video");VIEWS.audios=mediaView("audio");
 
 VIEWS.ongoing=el=>{
-  const list=ongoingSessions(),posters=DATA.ongoing||[];
+  const list=[],posters=DATA.ongoing||[]; /* locked sessions now stay in Video/Audio Recordings, not here */
   const postersHtml=posters.length?`<div class="announce" style="margin-bottom:30px">${posters.map(ongoingCard).join("")}</div>`:"";
   if(!list.length&&posters.length){el.innerHTML=postersHtml;$$(".poster",el).forEach(p=>p.onkeydown=e=>{if(e.key==="Enter")viewPoster(p.dataset.poster)});return}
-  if(!list.length){el.innerHTML=`<div class="empty"><h3 class="serif">No session is running right now</h3><p>When a session starts, its recordings will be available here with a password.</p><p style="margin-top:12px"><a class="btn btn-gold" href="#/upcoming">See upcoming sessions</a></p></div>`;return}
+  if(!list.length){el.innerHTML=`<div class="empty"><h3 class="serif">No session is running right now</h3><p>Password-protected class recordings are listed under Video Recordings and Audio Recordings.</p><p style="margin-top:12px"><a class="btn btn-gold" href="#/upcoming">See upcoming sessions</a></p></div>`;return}
   el.innerHTML=postersHtml+list.map(s=>{
     const recs=UNLOCK[s.id]?UNLOCK[s.id].rec:null;
     return `<section class="lockcard" data-sid="${esc(s.id)}"><div class="head"><span class="tag">Ongoing</span><h3>${esc(s.title)}</h3><small style="color:var(--muted)">${fmtRange(s.from,s.to)}</small></div>
