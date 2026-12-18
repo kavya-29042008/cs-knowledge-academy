@@ -576,7 +576,7 @@ async function decryptJSON(enc,pw){
 const hasCrypto=()=>!!(window.crypto&&crypto.subtle);
 
 /* ----------------------------- data ----------------------------- */
-let DATA, DIRTY=false, BASE_UPDATED=0;
+let DATA, DIRTY=false, BASE_UPDATED=0, REMOTE_UPDATED=0; /* REMOTE_UPDATED = version of the server copy this page has seen (null = could not check) */
 function initData(base){
   DATA=clone(base);DIRTY=false;BASE_UPDATED=base.updated||0;
   const d=store.get("csk_draft",null);
@@ -585,12 +585,39 @@ function initData(base){
   DATA.settings=Object.assign({whatsapp:"",email:"",youtube:"",phones:[],adminHash:""},DATA.settings||{});
 }
 initData(CSK_DATA);
-/* content published from the Admin page lives on the server; it replaces data.js when it is newer */
+/* content published from the Admin page lives on the server (Upstash) */
 async function loadRemote(){
-  try{const c=new AbortController(),t=setTimeout(()=>c.abort(),4500);
+  try{const c=new AbortController(),t=setTimeout(()=>c.abort(),12000);
     const r=await fetch("/api/data",{cache:"no-store",signal:c.signal});clearTimeout(t);
-    if(!r.ok)return null;const j=await r.json();return j&&j.data&&Array.isArray(j.data.sessions)?j.data:null}
-  catch(e){return null}
+    if(r.status===404)return {state:"none"};                 /* no publishing service here (e.g. Live Server on your PC) */
+    if(!r.ok)return {state:"error"};
+    const j=await r.json();
+    if(!j||!j.data)return {state:"empty"};                   /* service works, nothing published yet */
+    return Array.isArray(j.data.sessions)?{state:"ok",data:j.data,updated:j.updated||j.data.updated||0}:{state:"error"}}
+  catch(e){return {state:"error"}}
+}
+/* Merge two copies of the site content WITHOUT losing anything: everything in n (the preferred copy) is kept as it is,
+   and anything that exists only in o (items and recordings, matched by id) is added back. */
+function mergeData(n,o){
+  const out=clone(n);
+  const key=x=>x&&x.id!=null?"i"+x.id:"j"+JSON.stringify(x);
+  const add=(a,b)=>{const seen=new Set(a.map(key));return a.concat(b.filter(x=>!seen.has(key(x))).map(clone))};
+  ["sessions","presentations","apps","quizzes","upcoming","ongoing"].forEach(k=>{out[k]=add(Array.isArray(out[k])?out[k]:[],Array.isArray(o[k])?o[k]:[])});
+  out.sessions.forEach(s=>{const os=(o.sessions||[]).find(x=>x.id===s.id);if(os&&s.status!=="ongoing"&&Array.isArray(os.recordings))s.recordings=add(s.recordings||[],os.recordings)});
+  out.settings=Object.assign({},o.settings||{},n.settings||{});
+  out.updated=Math.max(n.updated||0,o.updated||0);
+  return out;
+}
+/* Use the server copy. A newer data.js never throws away what only the server has – the two are merged. */
+function applyRemote(res){
+  if(res.state!=="ok"){REMOTE_UPDATED=res.state==="error"?null:0;return}
+  const r=res.data;REMOTE_UPDATED=res.updated||r.updated||0;
+  if((r.updated||0)>=(CSK_DATA.updated||0))initData(r);
+  else initData(mergeData(CSK_DATA,r));
+  if(DIRTY)DATA=mergeData(DATA,r);        /* unpublished changes saved on this device: keep them, plus anything the server has that they lack */
+}
+function adoptRemote(res){
+  if(res.state==="ok"){REMOTE_UPDATED=res.updated||res.data.updated||0;DATA=mergeData(DATA,res.data)}else REMOTE_UPDATED=0;
 }
 const UNLOCK={};                      // ongoing session id -> {rec:[...], pw}
 let ADMIN=sess.get("csk_admin")==="1";
@@ -639,11 +666,16 @@ async function publishNow(){
   if(!pw){PUB.state="needpw";renderAdminBar();return}
   PUB.state="publishing";renderAdminBar();
   try{
+    if(REMOTE_UPDATED===null){      /* the latest website content could not be checked when this page opened – check now, never publish blind */
+      const res=await loadRemote();
+      if(res.state==="error")throw new Error("Could not check the latest website content, so nothing was published (your changes are kept on this device). Reload the page and try again");
+      adoptRemote(res);
+    }
     const out=await serialize();
-    const r=await fetch("/api/data",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pw,data:out})});
+    const r=await fetch("/api/data",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pw,data:out,base:REMOTE_UPDATED})});
     let j={};try{j=await r.json()}catch(e){}
     if(!r.ok)throw new Error(j.error||(r.status===404?"The publishing service is not set up on this website yet.":"Could not reach the website."));
-    store.del("csk_draft");DIRTY=false;BASE_UPDATED=out.updated;PUB.state="done";renderAdminBar();
+    store.del("csk_draft");DIRTY=false;BASE_UPDATED=out.updated;REMOTE_UPDATED=out.updated;PUB.state="done";renderAdminBar();
     if(current==="admin")rerender();toast("Published – visitors can see it now");
   }catch(e){
     if(/password/i.test(e.message))sess.del("csk_apw");
@@ -653,6 +685,36 @@ async function publishNow(){
 function askPublish(){
   showForm({title:"Confirm admin password",fields:[{k:"pw",label:"Admin password",type:"password",req:1}],submit:"Publish",onSubmit:async v=>{
     if(sha256(v.pw)!==S_().adminHash)return "Incorrect admin password.";sess.set("csk_apw",v.pw);PUB.pw=v.pw;publishNow()}});
+}
+/* ---- automatic backups: the server keeps the version that was live before every publish ---- */
+function saveDataJs(obj){
+  const txt="/* CS KNOWLEDGE ACADEMY – site content. Edit through the Admin page, then replace this file. */\nwindow.CSK_DATA = "+JSON.stringify(obj,null,1)+";\n";
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([txt],{type:"text/javascript"}));a.download="data.js";document.body.appendChild(a);a.click();a.remove();
+}
+function needPw(cb){
+  const pw=sess.get("csk_apw");if(pw)return cb(pw);
+  showForm({title:"Confirm admin password",fields:[{k:"pw",label:"Admin password",type:"password",req:1}],submit:"Continue",onSubmit:async v=>{
+    if(sha256(v.pw)!==S_().adminHash)return "Incorrect admin password.";sess.set("csk_apw",v.pw);PUB.pw=v.pw;setTimeout(()=>cb(v.pw),50)}});
+}
+async function bkCall(body){
+  const r=await fetch("/api/data",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  let j={};try{j=await r.json()}catch(e){}
+  if(!r.ok)throw new Error(j.error||(r.status===404?"The publishing service is not set up on this website yet.":"Could not reach the website."));
+  return j;
+}
+async function showBackups(pw){
+  let j;try{toast("Loading backups…");j=await bkCall({pw,action:"history"})}catch(e){if(/password/i.test(e.message))sess.del("csk_apw");toast(e.message);return}
+  const fmt=t=>new Date(t).toLocaleString("en-IN",{day:"numeric",month:"short",year:"numeric",hour:"numeric",minute:"2-digit"});
+  const rows=(j.versions||[]).map(v=>listRow(esc(fmt(v.savedAt)),v.current?"Live on the website now":"Earlier version",`<button type="button" class="btn btn-sm" data-bkdl="${esc(v.v)}">Download</button>${v.current?"":` <button type="button" class="btn btn-gold btn-sm" data-bkrs="${esc(v.v)}">Restore</button>`}`)).join("");
+  showForm({title:"Automatic backups",fields:[],submit:"Close",intro:"Every time something is published, the version before it is kept here. Download one to keep it as data.js, or restore it to make it live again (the current version is also kept, so a restore can be undone).",onSubmit:()=>{}});
+  $("#fBody").insertAdjacentHTML("beforeend",rows||"<p>No backups yet.</p>");
+  $("#fBody").onclick=async e=>{
+    const d=e.target.closest("[data-bkdl]"),s=e.target.closest("[data-bkrs]");
+    try{
+      if(d){const x=await bkCall({pw,action:"version",v:d.dataset.bkdl});saveDataJs(x.data);toast("Backup downloaded as data.js")}
+      else if(s&&confirm("Make this version live on the website? The current version stays in the backups.")){await bkCall({pw,action:"restore",v:s.dataset.bkrs});store.del("csk_draft");toast("Restored – reloading…");setTimeout(()=>location.reload(),900)}
+    }catch(err){toast(err.message)}
+  };
 }
 async function downloadData(){
   const out=await serialize();
@@ -1139,10 +1201,10 @@ VIEWS.feedback=el=>{
 const AS={tab:"sessions",sess:null};
 const T_={sessions:"Sessions & Recordings",presentations:"Presentations",quiz:"Quiz",apps:"Web Applications",upcoming:"Upcoming Sessions",ongoing:"Ongoing Sessions",feedback:"Feedback",settings:"Settings"};
 VIEWS.admin=el=>{
-  el.innerHTML=`<div class="help"><b>How it works:</b> add, edit or delete anything below – it is <b>published to the website automatically</b> a moment later. You do not need to upload any file. ${DIRTY?`<br><b style="color:#B3261E">Some changes are not published yet.</b> <button class="btn btn-gold btn-sm" id="pubnow">Publish now</button> <button class="btn btn-danger btn-sm" id="disc">Discard my changes</button>`:""}<br><span style="color:var(--muted);font-size:13px">Backup copy: <a href="#" id="dl">download data.js</a> (optional).</span></div>
+  el.innerHTML=`<div class="help"><b>How it works:</b> add, edit or delete anything below – it is <b>published to the website automatically</b> a moment later. You do not need to upload any file. ${DIRTY?`<br><b style="color:#B3261E">Some changes are not published yet.</b> <button class="btn btn-gold btn-sm" id="pubnow">Publish now</button> <button class="btn btn-danger btn-sm" id="disc">Discard my changes</button>`:""}<br><span style="color:var(--muted);font-size:13px">Backup copy: <a href="#" id="dl">download data.js</a> (optional) · <a href="#" id="bk">automatic backups / restore</a>.</span></div>
     <div id="qa"></div>
     <div class="tabs">${Object.keys(T_).map(k=>`<button class="tab ${AS.tab===k?"on":""}" data-tab="${k}">${T_[k]}</button>`).join("")}</div><div id="aBody"></div>`;
-  $("#dl",el).onclick=e=>{e.preventDefault();downloadData()};const pn=$("#pubnow",el);if(pn)pn.onclick=()=>sess.get("csk_apw")?(PUB.pw=sess.get("csk_apw"),publishNow()):askPublish();quickAdd($("#qa",el));
+  $("#dl",el).onclick=e=>{e.preventDefault();downloadData()};$("#bk",el).onclick=e=>{e.preventDefault();needPw(showBackups)};const pn=$("#pubnow",el);if(pn)pn.onclick=()=>sess.get("csk_apw")?(PUB.pw=sess.get("csk_apw"),publishNow()):askPublish();quickAdd($("#qa",el));
   const d=$("#disc",el);if(d)d.onclick=()=>{if(confirm("Discard all unpublished changes and go back to the published content?")){store.del("csk_draft");location.reload()}};
   $$("[data-tab]",el).forEach(b=>b.onclick=()=>{AS.tab=b.dataset.tab;AS.sess=null;rerender()});
   const body=$("#aBody",el);({sessions:adminSessions,presentations:adminPpts,quiz:adminQuiz,apps:adminApps,upcoming:adminUpcoming,ongoing:adminOngoing,feedback:adminFeedback,settings:adminSettings})[AS.tab](body);
@@ -1451,7 +1513,7 @@ LOCKED.forEach(r=>{
 })();
 
 /* ----------------------------- boot ----------------------------- */
-loadRemote().then(r=>{if(r&&(r.updated||0)>=(CSK_DATA.updated||0))initData(r)}).finally(()=>{renderChrome();renderAdminBar();route()});
+loadRemote().then(applyRemote).finally(()=>{renderChrome();renderAdminBar();route()});
 </script>
 </body>
 </html>
